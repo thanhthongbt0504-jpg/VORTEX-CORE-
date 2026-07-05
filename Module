@@ -1,0 +1,575 @@
+import os
+import re
+import time
+import uuid
+from core.logger import info, warning, error
+import json
+
+
+
+#Khu1#
+
+
+# ==========================
+# REGISTER MODULES
+# ==========================
+
+REGISTER_FILE = "core/cache/registered_modules.json"
+
+
+def load_registered_modules():
+
+    if not os.path.exists(REGISTER_FILE):
+        return []
+
+    with open(REGISTER_FILE, "r", encoding="utf-8") as file:
+        return json.load(file)
+
+
+def save_registered_modules(modules):
+
+    with open(REGISTER_FILE, "w", encoding="utf-8") as file:
+        json.dump(
+            modules,
+            file,
+            indent=4,
+            ensure_ascii=False
+        )
+
+# ==========================================================
+# CORE INFO
+# ==========================================================
+
+CORE_VERSION = "2.0.0"
+CORE_BUILD = "2026.07.05"
+
+
+# ==========================================================
+# CORE REQUIRED MODULES
+# ==========================================================
+
+CORE_REQUIRED = {
+
+    "boot",
+    "logger",
+    "system",
+    "module_loader",
+    "command_registry",
+    "permissions",
+    "Security"
+
+}
+
+OPTIONAL_MODULES = {
+
+    "database",
+    "notify",
+    "middleware",
+    "config",
+    "config_manager",
+    "command_loader",
+    "monitor_old",
+    "recovery_old",
+    "security_old",
+    "logs",
+    "bot",
+    "core_manager",
+    "error_handler"
+
+}
+
+#khu2#
+# ==========================================================
+# MODULE LOADER - VORTEX CP
+# ==========================================================
+
+# AUTO | DETAIL | NORMAL | SILENT
+MODULE_MODE = "AUTO"
+
+CORE_PATH = "core"
+
+IGNORE_ITEMS = {
+    "__pycache__",
+    "__init__.py",
+    ".git",
+    ".gitignore",
+    ".DS_Store",
+    "__main__.py"
+}
+
+CRITICAL_MODULES = {
+    "system",
+    "boot",
+    "core_manager",
+    "module_loader",
+    "logger"
+}
+
+# ==========================================================
+# AUTO MODE
+# ==========================================================
+
+def detect_mode():
+
+    if MODULE_MODE != "AUTO":
+        return MODULE_MODE
+
+    if os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID"):
+        return "NORMAL"
+
+    return "DETAIL"
+
+
+# ==========================================================
+# TIMER
+# ==========================================================
+
+def start_timer():
+    return time.perf_counter()
+
+
+def stop_timer(start):
+    return round(time.perf_counter() - start, 4)
+
+
+# ==========================================================
+# STATUS
+# ==========================================================
+
+STATUS_PASS = "PASS"
+STATUS_WARNING = "WARNING"
+STATUS_FALSE = "FALSE"
+
+
+#Khu 3#
+
+# ==========================================================
+# LAST SCAN
+# ==========================================================
+
+LAST_SCAN = set()
+
+# ==========================================================
+# SCAN CORE
+# ==========================================================
+
+def scan_core():
+    """
+    Quét toàn bộ thư mục Core.
+    Trả về:
+    - modules
+    - new_modules
+    - removed_modules
+    """
+
+    global LAST_SCAN
+
+    modules = []
+
+    current_scan = set()
+
+    try:
+
+        for item in sorted(os.listdir(CORE_PATH)):
+
+            # Bỏ qua file/thư mục không cần thiết
+            if item in IGNORE_ITEMS:
+                continue
+
+            path = os.path.join(CORE_PATH, item)
+
+            # ==========================
+            # Folder
+            # ==========================
+            if os.path.isdir(path):
+
+                name = item
+
+                modules.append({
+                    "name": name,
+                    "type": "folder"
+                })
+
+                current_scan.add(name)
+
+            # ==========================
+            # File Python
+            # ==========================
+            elif item.endswith(".py"):
+
+                name = item[:-3]
+
+                modules.append({
+                    "name": name,
+                    "type": "file"
+                })
+
+                current_scan.add(name)
+
+    except Exception as e:
+        error(f"Module Loader Scan Error : {e}")
+
+    # ==========================
+    # Detect Changes
+    # ==========================
+
+    new_modules = current_scan - LAST_SCAN
+
+    removed_modules = LAST_SCAN - current_scan
+
+    LAST_SCAN = current_scan.copy()
+
+    return modules, list(new_modules), list(removed_modules)
+    
+# ==========================================================
+# MODULE STATISTICS
+# ==========================================================
+
+def get_module_stats(modules):
+    """
+    Thống kê module.
+    """
+
+    stats = {
+        "total": 0,
+        "files": 0,
+        "folders": 0
+    }
+
+    for module in modules:
+
+        stats["total"] += 1
+
+        if module["type"] == "file":
+            stats["files"] += 1
+
+        elif module["type"] == "folder":
+            stats["folders"] += 1
+
+    return stats
+   
+# ==========================================================
+# HEALTH SCORE
+# ==========================================================
+
+def calculate_health(modules, missing):
+
+    required = 0
+    missing_required = 0
+
+    for module in modules:
+
+        if module["name"] in CORE_REQUIRED:
+
+            required += 1
+
+            if module in missing:
+                missing_required += 1
+
+    if required == 0:
+        return 100
+
+    return round(
+        ((required - missing_required) / required) * 100
+    )   
+   
+# ==========================================================
+# READ IMPORTS
+# ==========================================================
+
+def read_imports():
+    """
+    Đọc toàn bộ file Python trong Core.
+    Thu thập tất cả module đã được import.
+    """
+
+    imported = set()
+
+    try:
+
+        for item in os.listdir(CORE_PATH):
+
+            # Chỉ đọc file .py
+            if not item.endswith(".py"):
+                continue
+
+            if item in IGNORE_ITEMS:
+                continue
+
+            path = os.path.join(CORE_PATH, item)
+
+            with open(path, "r", encoding="utf-8") as file:
+                content = file.read()
+
+            # from core.xxx import ...
+            matches = re.findall(
+                r"from\s+core\.([A-Za-z0-9_]+)\s+import",
+                content
+            )
+
+            imported.update(matches)
+
+            # import core.xxx
+            matches = re.findall(
+                r"import\s+core\.([A-Za-z0-9_]+)",
+                content
+            )
+
+            imported.update(matches)
+
+    except Exception as e:
+        error(f"Read Import Error : {e}")
+
+    return imported
+    
+        
+# ==========================================================
+# COMPARE MODULES
+# ==========================================================
+
+def compare_modules(modules, imported):
+
+    linked = []
+    missing = []
+
+    for module in modules:
+
+        name = module["name"]
+
+        if name in imported:
+            linked.append(module)
+
+        else:
+            missing.append(module)
+
+    return linked, missing                
+ 
+# ==========================================================
+# MARK CRITICAL MODULE
+# ==========================================================
+
+def mark_critical(modules):
+    """
+    Đánh dấu module quan trọng.
+    """
+
+    for module in modules:
+
+        module["critical"] = (
+            module["name"] in CRITICAL_MODULES
+        )
+
+    return modules
+
+
+# ==========================================================
+# SORT MODULES
+# ==========================================================
+
+def sort_modules(modules):
+
+    return sorted(
+        modules,
+        key=lambda module: (
+            module["type"] != "file",
+            module["name"].lower()
+        )
+    )
+    
+#Khu 3#    
+  
+# ==========================================================
+# DISPLAY HEADER
+# ==========================================================
+
+def print_header(mode):
+
+    info("===== MODULE LOADER START =====")
+    info(f"Mode : {mode}")
+    info(f"Version : v{CORE_VERSION}")
+    info(f"Build   : {CORE_BUILD}")
+    info(f"Boot ID : {BOOT_ID}")
+    info("")
+    
+      
+# ==========================================================
+# DISPLAY FOOTER
+# ==========================================================
+
+def print_footer(status, scan_time):
+
+    info("")
+    info(f"Status    : {status}")
+    info(f"Scan Time : {scan_time:.4f}s")
+    info("===== MODULE LOADER COMPLETE =====")
+    
+              
+# ==========================================================
+# DETAIL MODE
+# ==========================================================
+
+def print_detail(stats, linked, missing, new_modules, removed_modules,health):
+
+    info(f"Detected : {stats['total']}")
+    info(f"Files    : {stats['files']}")
+    info(f"Folders  : {stats['folders']}")
+    info(f"Linked   : {len(linked)}/{stats['total']}")
+    info(f"Core Health   : {health}%")
+
+    if new_modules:
+        info("New Modules:")
+        for module in sorted(new_modules):
+            info(f"  + {module}")
+        info("")
+
+    if removed_modules:
+        warning("Removed Modules:")
+        for module in sorted(removed_modules):
+            warning(f"  - {module}")
+        info("")
+
+    info("Linked Modules:")
+
+    for module in linked:
+        info(f"  ✔ {module['name']}")
+
+    if missing:
+
+        info("")
+        warning("Missing Modules:")
+
+        for module in missing:
+            warning(f"  ✖ {module['name']}")    
+            
+                                          
+                                                                            # ==========================================================
+# NORMAL MODE
+# ==========================================================
+
+def print_normal(stats, linked, missing):
+
+    info(f"Detected : {stats['total']}")
+    info(f"Linked   : {len(linked)}/{stats['total']}")
+    info("")
+
+    if missing:
+
+        warning("Missing Modules:")
+
+        for module in missing:
+            warning(f"  ✖ {module['name']}")
+
+    else:
+        info("All modules linked.")                  
+  
+# ==========================================================
+# SILENT MODE
+# ==========================================================
+
+def print_silent(status):
+
+    if status == STATUS_PASS:
+        return
+
+    warning(f"Status : {status}")
+
+
+# ==========================================================
+# REQUIREMENTS
+# ==========================================================
+
+def print_requirements(missing):
+
+    if not missing:
+        return
+
+    info("")
+    warning("Requirements:")
+
+    for module in missing:
+        warning(
+            f"  • Link module '{module['name']}' để Core hoạt động tối ưu."
+        )
+                                                        
+#Khu cuối#                                                    
+
+# ==========================================================
+# MODULE LOADER
+# ==========================================================
+
+BOOT_ID = uuid.uuid4().hex[:8].upper()
+
+def load_core_modules(bot):
+
+    start = start_timer()
+
+    mode = detect_mode()
+
+    print_header(mode)
+
+    modules, new_modules, removed_modules = scan_core()
+
+    modules = mark_critical(modules)
+
+    modules = sort_modules(modules)
+
+    stats = get_module_stats(modules)
+
+    imported = read_imports()
+
+    linked, missing = compare_modules(modules, imported)
+
+    # Xác định trạng thái
+    health = calculate_health(modules, missing)
+
+    critical_missing = [
+    module
+    for module in missing
+    if module["name"] in CORE_REQUIRED
+]
+
+    if health == 100:
+
+        status = STATUS_PASS
+
+    elif critical_missing:
+
+        status = STATUS_FALSE
+
+    else:
+
+        status = STATUS_WARNING
+    # Hiển thị theo mode
+    if mode == "DETAIL":
+
+        print_detail(
+            stats,
+            linked,
+            missing,
+            new_modules,
+            removed_modules,
+            health
+        )
+
+        print_requirements(missing)
+
+    elif mode == "NORMAL":
+
+        print_normal(
+            stats,
+            linked,
+            missing
+        )
+
+        print_requirements(missing)
+
+    elif mode == "SILENT":
+
+        print_silent(status)
+
+    scan_time = stop_timer(start)
+
+    print_footer(
+        status,
+        scan_time
+    )                                                                           
